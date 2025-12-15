@@ -1,0 +1,414 @@
+// import { supabase } from "@/components/lib/supabase";
+// import { useUserStore } from "@/hooks/global-state/user-store";
+// import AsyncStorage from "@react-native-async-storage/async-storage";
+// import NetInfo from "@react-native-community/netinfo";
+// import { useQueryClient } from "@tanstack/react-query";
+// import * as ImagePicker from "expo-image-picker";
+// import * as Location from "expo-location";
+// import { useRouter } from "expo-router";
+// import React, { useEffect, useRef, useState } from "react";
+// import {
+//   ActivityIndicator,
+//   Alert,
+//   Button,
+//   Image,
+//   KeyboardAvoidingView,
+//   Platform,
+//   ScrollView,
+//   StyleSheet,
+//   Text,
+//   TextInput,
+//   TouchableOpacity,
+//   View,
+// } from "react-native";
+// import MapView, { Marker, PROVIDER_GOOGLE } from "react-native-maps";
+
+// const OFFLINE_QUEUE_KEY = "offline_reports_queue";
+
+// export default function CreateScreen() {
+//   const [description, setDescription] = useState("");
+//   const [image, setImage] = useState<string | null>(null);
+//   const [loading, setLoading] = useState(false);
+//   const [isConnected, setIsConnected] = useState<boolean | null>(null);
+//   const [userLocation, setUserLocation] = useState<{
+//     latitude: number;
+//     longitude: number;
+//   } | null>(null);
+//   const [heading, setHeading] = useState(0);
+
+//   const locationWatcher = useRef<Location.LocationSubscription | null>(null);
+//   const { brgyId, userId } = useUserStore();
+//   const mapRef = useRef<MapView>(null);
+//   const queryClient = useQueryClient();
+//   const router = useRouter();
+
+//   // ------------------ Connection monitoring ------------------
+//   useEffect(() => {
+//     const unsubscribe = NetInfo.addEventListener((state) =>
+//       setIsConnected(state.isConnected)
+//     );
+//     NetInfo.fetch().then((state) => setIsConnected(state.isConnected));
+//     return () => unsubscribe();
+//   }, []);
+
+//   // ------------------ Offline queue helpers ------------------
+//   const queueOfflineReport = async (report: any) => {
+//     try {
+//       const stored = await AsyncStorage.getItem(OFFLINE_QUEUE_KEY);
+//       const queue = stored ? JSON.parse(stored) : [];
+//       queue.push(report);
+//       await AsyncStorage.setItem(OFFLINE_QUEUE_KEY, JSON.stringify(queue));
+//     } catch (error) {
+//       console.error("Error queueing offline report", error);
+//     }
+//   };
+
+//   const syncOfflineReports = async () => {
+//     try {
+//       const stored = await AsyncStorage.getItem(OFFLINE_QUEUE_KEY);
+//       if (!stored) return;
+//       const queue = JSON.parse(stored);
+//       if (!queue.length) return;
+
+//       for (const report of queue) {
+//         const { error } = await supabase.from("markers").insert([report]);
+//         if (error) throw error;
+//       }
+
+//       await AsyncStorage.removeItem(OFFLINE_QUEUE_KEY);
+//       queryClient.invalidateQueries({ queryKey: ["markers"] });
+//     } catch (error) {
+//       console.error("Sync error:", error);
+//     }
+//   };
+
+//   useEffect(() => {
+//     if (isConnected) syncOfflineReports();
+//   }, [isConnected]);
+
+//   useEffect(() => {
+//     const watchHeading = async () => {
+//       await Location.requestForegroundPermissionsAsync();
+//       const subscription = await Location.watchHeadingAsync(
+//         ({ trueHeading }) => {
+//           setHeading(trueHeading); // 0–360
+//         }
+//       );
+//       return () => subscription.remove();
+//     };
+
+//     watchHeading();
+//   }, []);
+
+//   // ------------------ Expo Location ------------------
+//   useEffect(() => {
+//     let isMounted = true;
+
+//     const startTracking = async () => {
+//       const { status } = await Location.requestForegroundPermissionsAsync();
+//       if (status !== "granted") {
+//         Alert.alert(
+//           "Permission denied",
+//           "Enable location permissions to use this feature"
+//         );
+//         return;
+//       }
+
+//       // Get initial location
+//       const loc = await Location.getCurrentPositionAsync({
+//         accuracy: Location.Accuracy.Highest,
+//       });
+//       if (!isMounted) return;
+//       const { latitude, longitude } = loc.coords;
+//       setUserLocation({ latitude, longitude });
+
+//       // Animate camera
+//       mapRef.current?.animateCamera(
+//         {
+//           center: { latitude, longitude },
+//           // pitch: 60,
+//           heading: 0,
+//           zoom: 18,
+//         },
+//         { duration: 1000 }
+//       );
+
+//       // Watch location changes
+//       locationWatcher.current = await Location.watchPositionAsync(
+//         { accuracy: Location.Accuracy.High, distanceInterval: 5 },
+//         async (loc) => {
+//           const { latitude, longitude } = loc.coords;
+//           setUserLocation({ latitude, longitude });
+
+//           // Offline / online handling
+//           if (userId) {
+//             if (!isConnected) {
+//               // Store locally for later sync
+//               AsyncStorage.setItem(
+//                 "lastLocation",
+//                 JSON.stringify({ latitude, longitude })
+//               );
+//             } else {
+//               // Upsert to Supabase
+//               await supabase.from("locations").upsert([
+//                 {
+//                   entity_type: "user",
+//                   entity_id: userId,
+//                   latitude,
+//                   longitude,
+//                   updated_at: new Date().toISOString(),
+//                 },
+//               ]);
+//             }
+//           }
+
+//           // Smooth camera follow
+//           mapRef.current?.animateCamera(
+//             {
+//               center: { latitude, longitude },
+//               pitch: 10,
+//               heading: 0,
+//               zoom: 19,
+//             },
+//             { duration: 500 }
+//           );
+//         }
+//       );
+//     };
+
+//     startTracking();
+
+//     return () => {
+//       isMounted = false;
+//       locationWatcher.current?.remove();
+//     };
+//   }, [userId, isConnected]);
+
+//   // ------------------ Image & Report ------------------
+//   const pickImage = async () => {
+//     const result = await ImagePicker.launchImageLibraryAsync({
+//       mediaTypes: ImagePicker.MediaTypeOptions.Images,
+//       allowsEditing: true,
+//       quality: 0.7,
+//     });
+//     if (!result.canceled) setImage(result.assets[0].uri);
+//   };
+
+//   const onSubmit = async () => {
+//     if (!userId) {
+//       router.replace("/auth/sign-in");
+//       return;
+//     }
+
+//     if (!userLocation) {
+//       Alert.alert("Error", "Your location is not available yet.");
+//       return;
+//     }
+
+//     const uploadImage = async () => {
+//       if (!image) return null;
+//       const fileName = `mobile-${Date.now()}.jpg`;
+//       const response = await fetch(image);
+//       const arrayBuffer = await response.arrayBuffer();
+//       const uint8Array = new Uint8Array(arrayBuffer);
+
+//       const { error } = await supabase.storage
+//         .from("report-storage")
+//         .upload(`reports/${fileName}`, uint8Array, {
+//           contentType: "image/jpeg",
+//           upsert: false,
+//         });
+//       if (error) throw error;
+
+//       return supabase.storage
+//         .from("report-storage")
+//         .getPublicUrl(`reports/${fileName}`).data.publicUrl;
+//     };
+
+//     setLoading(true);
+//     try {
+//       let imageUrl = null;
+//       if (isConnected && image) imageUrl = await uploadImage();
+
+//       const report = {
+//         description,
+//         latitude: userLocation.latitude,
+//         longitude: userLocation.longitude,
+//         user_id: userId,
+//         brgy_id: brgyId,
+//         status: "Pending",
+//         type: "report",
+//         imageUrl,
+//         created_at: new Date().toISOString(),
+//       };
+
+//       if (isConnected) {
+//         const { error } = await supabase.from("markers").insert([report]);
+//         if (error) throw error;
+//         queryClient.invalidateQueries({ queryKey: ["markers"] });
+//         Alert.alert("Success", "Report successfully sent!");
+//       } else {
+//         await queueOfflineReport({ ...report, image });
+//         queryClient.setQueryData(["markers"], (old: any[] = []) => [
+//           ...old,
+//           { ...report, isLoading: true },
+//         ]);
+//         Alert.alert(
+//           "Offline",
+//           "No internet. Report saved locally and will sync automatically."
+//         );
+//       }
+
+//       setDescription("");
+//       setImage(null);
+//     } catch (err: any) {
+//       console.error("Submit error:", err);
+//       Alert.alert("Error", err.message || "Failed to submit report");
+//     } finally {
+//       setLoading(false);
+//     }
+//   };
+
+//   return (
+//     <KeyboardAvoidingView
+//       style={styles.container}
+//       behavior={Platform.OS === "ios" ? "padding" : "height"}
+//       keyboardVerticalOffset={Platform.OS === "ios" ? 120 : 0}
+//     >
+//       <View style={{ flex: 1 }}>
+//         <MapView
+//           ref={mapRef}
+//           style={styles.map}
+//           provider={PROVIDER_GOOGLE}
+//           initialRegion={{
+//             latitude: 14.4450442,
+//             longitude: 120.8966581,
+//             latitudeDelta: 0.005,
+//             longitudeDelta: 0.005,
+//           }}
+//           showsUserLocation
+//           zoomEnabled
+//           scrollEnabled
+//           pitchEnabled
+//         >
+//           {/* {userLocation && (
+//             <Marker
+//               coordinate={userLocation}
+//               title="You"
+//               description="Your current location"
+//               pinColor="blue"
+//             />
+//           )} */}
+//           {userLocation && (
+//             <Marker coordinate={userLocation} anchor={{ x: 0.5, y: 0.5 }}>
+//               <Image
+//                 source={require("@/assets/images/arrow.png")} // your image
+//                 style={{ width: 40, height: 40 }}
+//               />
+//             </Marker>
+//           )}
+//         </MapView>
+
+//         {/* <TouchableOpacity
+//           style={styles.resetButton}
+//           onPress={() =>
+//             userLocation &&
+//             mapRef.current?.animateCamera(
+//               {
+//                 center: userLocation, // center on current location
+//                 // pitch: 60, // tilt angle (max ~60-70)
+//                 heading: 0, // map rotation
+//                 zoom: 18, // closer zoom
+//               },
+//               { duration: 800 }
+//             )
+//           }
+//         >
+//           <Text style={styles.resetButtonText}>Center on Me</Text>
+//         </TouchableOpacity> */}
+
+//         <View style={styles.drawerContainer}>
+//           <ScrollView keyboardShouldPersistTaps="handled">
+//             <TouchableOpacity
+//               onPress={pickImage}
+//               style={{
+//                 backgroundColor: "#e2e8f0",
+//                 padding: 10,
+//                 borderRadius: 6,
+//                 marginBottom: 10,
+//               }}
+//             >
+//               <Text>Select Image</Text>
+//             </TouchableOpacity>
+
+//             {image && (
+//               <Image
+//                 source={{ uri: image }}
+//                 style={{
+//                   width: "100%",
+//                   height: 150,
+//                   marginBottom: 12,
+//                   borderRadius: 8,
+//                 }}
+//               />
+//             )}
+
+//             <Text style={styles.label}>Description</Text>
+//             <TextInput
+//               style={styles.textInput}
+//               multiline
+//               value={description}
+//               onChangeText={setDescription}
+//               placeholder="Describe the hazard or report"
+//             />
+
+//             {loading ? (
+//               <ActivityIndicator
+//                 size="large"
+//                 color="#ff0000"
+//                 style={{ marginTop: 12, height: 50 }}
+//               />
+//             ) : (
+//               <Button onPress={onSubmit} title="Send Report" />
+//             )}
+//           </ScrollView>
+//         </View>
+//       </View>
+//     </KeyboardAvoidingView>
+//   );
+// }
+
+// const styles = StyleSheet.create({
+//   container: { flex: 1 },
+//   map: { ...StyleSheet.absoluteFillObject },
+//   drawerContainer: {
+//     position: "absolute",
+//     bottom: 50,
+//     width: "100%",
+//     backgroundColor: "#ffffffee",
+//     padding: 16,
+//     borderTopLeftRadius: 16,
+//     borderTopRightRadius: 16,
+//   },
+//   label: { fontSize: 16, marginBottom: 6 },
+//   textInput: {
+//     borderColor: "#ccc",
+//     borderWidth: 1,
+//     borderRadius: 6,
+//     padding: 8,
+//     height: 80,
+//     textAlignVertical: "top",
+//     marginBottom: 12,
+//   },
+//   resetButton: {
+//     position: "absolute",
+//     top: 10,
+//     right: 10,
+//     backgroundColor: "#2563eb",
+//     paddingVertical: 10,
+//     paddingHorizontal: 14,
+//     borderRadius: 8,
+//     elevation: 5,
+//   },
+//   resetButtonText: { color: "#fff", fontWeight: "bold" },
+// });
